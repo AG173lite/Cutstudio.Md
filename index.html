@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cutout Studio</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#2743d6">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="claude:search" content="A photo editor and background remover. Open a picture, erase its background, change the background color, adjust light and color, rotate or crop, then save it as a PNG.">
+<style>
+:root{color-scheme:light;--bg:#eef1f7;--panel:#fff;--ink:#17203a;--line:#c9d0e0;--accent:#2743d6;--on:#fff;--c1:#fff;--c2:#d5dae6;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#111628;--panel:#1b223a;--ink:#eef1fb;--line:#39436a;--accent:#8fa2ff;--on:#111628;--c1:#2a3252;--c2:#202744}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#111628;--panel:#1b223a;--ink:#eef1fb;--line:#39436a;--accent:#8fa2ff;--on:#111628;--c1:#2a3252;--c2:#202744}
+body{margin:0 auto;max-width:640px;padding:12px;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif}
+h1{font-size:20px;margin:0}
+header,.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+header{justify-content:space-between}
+button,.file{font:inherit;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:9px 13px;cursor:pointer}
+button[aria-pressed=true],.main{background:var(--accent);color:var(--on);border-color:var(--accent)}
+button:disabled{opacity:.4}
+#stage{min-height:240px;display:grid;place-items:center;border-radius:12px;background:repeating-conic-gradient(var(--c1) 0 25%,var(--c2) 0 50%) 0 0/20px 20px;overflow:hidden}
+canvas{max-width:100%;max-height:52vh;touch-action:none;display:none}
+#empty{background:var(--panel);padding:16px;border-radius:8px;margin:16px;text-align:center}
+label.s{display:grid;grid-template-columns:90px 1fr;align-items:center;margin:8px 0}
+input[type=range]{width:100%;accent-color:var(--accent)}
+[hidden]{display:none!important}
+.sw{width:40px;height:40px;padding:0}
+</style>
+</head>
+<body>
+<header><h1>Cutout Studio</h1><label class="file main">Open photo<input id="file" type="file" accept="image/*" hidden></label></header>
+<div id="stage"><div id="empty">Open a photo to start. Plain, even backgrounds cut out best.</div><canvas id="cv"></canvas></div>
+<div class="row"><button id="undo">Undo</button><button id="reset">Start over</button><button id="save" class="main">Save PNG</button></div>
+<div id="msg" role="status"></div>
+<div class="row" id="tabs"><button data-t="cut" aria-pressed="true">Background</button><button data-t="adj" aria-pressed="false">Adjust</button><button data-t="shape" aria-pressed="false">Crop and turn</button></div>
+<section id="cut">
+<div class="row"><button id="auto" class="main">Remove background</button></div>
+<label class="s">Strength<input id="tol" type="range" min="5" max="120" value="35"></label>
+<div class="row" id="tools"><button data-m="tap" aria-pressed="true">Tap a color</button><button data-m="erase" aria-pressed="false">Erase</button><button data-m="restore" aria-pressed="false">Restore</button></div>
+<label class="s">Brush size<input id="size" type="range" min="5" max="100" value="30"></label>
+<div class="row">New background <button class="sw" data-c="" aria-label="Transparent">∅</button><button class="sw" data-c="#ffffff" style="background:#fff" aria-label="White"></button><button class="sw" data-c="#c8102e" style="background:#c8102e" aria-label="Red"></button><button class="sw" data-c="#1d5fd1" style="background:#1d5fd1" aria-label="Blue"></button><input id="custom" type="color" value="#2e8b57" aria-label="Custom color"></div>
+</section>
+<section id="adj" hidden>
+<label class="s">Brightness<input id="br" type="range" min="-80" max="80" value="0"></label>
+<label class="s">Contrast<input id="co" type="range" min="50" max="160" value="100"></label>
+<label class="s">Color<input id="sa" type="range" min="0" max="200" value="100"></label>
+</section>
+<section id="shape" hidden>
+<div class="row"><button id="rot">Rotate</button><button id="flip">Flip</button></div>
+<div class="row">Crop from center <button data-r="1">Square</button><button data-r="0.7778">Passport 35×45</button><button data-r="1.7778">Wide 16:9</button></div>
+</section>
+<script>
+const $=id=>document.getElementById(id),cv=$('cv'),cx=cv.getContext('2d');
+let S=null,first=null,hist=[],mode='tap',bg='',drawing=false,last=null;
+const say=t=>$('msg').textContent=t;
+function push(){hist.push({...S});if(hist.length>10)hist.shift()}
+function render(){
+ if(!S)return;const{w,h,rgb,mask}=S;cv.width=w;cv.height=h;
+ const img=cx.createImageData(w,h),d=img.data,br=+$('br').value,co=$('co').value/100,sa=$('sa').value/100;
+ const n=bg?parseInt(bg.slice(1),16):0,back=[n>>16,n>>8&255,n&255];
+ for(let i=0,p=0;i<mask.length;i++,p+=4){
+  const g=.3*rgb[p]+.59*rgb[p+1]+.11*rgb[p+2],a=mask[i]/255*rgb[p+3]/255;
+  for(let k=0;k<3;k++){let v=(g+(rgb[p+k]-g)*sa-128)*co+128+br;v=v<0?0:v>255?255:v;d[p+k]=bg?v*a+back[k]*(1-a):v}
+  d[p+3]=bg?255:a*255;
+ }
+ cx.putImageData(img,0,0);
+}
+let queued=false;const draw=()=>{if(!queued){queued=true;requestAnimationFrame(()=>{queued=false;render()})}};
+function flood(seeds){
+ const{w,h,rgb}=S,mask=S.mask.slice(),t=3*$('tol').value**2,seen=new Uint8Array(w*h),st=[];
+ for(const s of seeds)st.push(s,s);
+ while(st.length){
+  const s=st.pop(),i=st.pop();if(seen[i])continue;
+  const p=i*4,q=s*4,a=rgb[p]-rgb[q],b=rgb[p+1]-rgb[q+1],c=rgb[p+2]-rgb[q+2];
+  if(a*a+b*b+c*c>t)continue;
+  seen[i]=1;mask[i]=0;const x=i%w;
+  if(x>0)st.push(i-1,s);if(x<w-1)st.push(i+1,s);if(i>=w)st.push(i-w,s);if(i<w*(h-1))st.push(i+w,s);
+ }
+ S.mask=mask;draw();
+}
+$('file').onchange=e=>{
+ const f=e.target.files[0];if(!f)return;const im=new Image(),u=URL.createObjectURL(f);
+ im.onload=()=>{
+  const k=Math.min(1,1600/Math.max(im.width,im.height)),w=Math.round(im.width*k),h=Math.round(im.height*k);
+  cv.width=w;cv.height=h;cx.drawImage(im,0,0,w,h);
+  S=first={w,h,rgb:cx.getImageData(0,0,w,h).data,mask:new Uint8Array(w*h).fill(255)};S={...first};hist=[];
+  cv.style.display='block';$('empty').hidden=true;say('');render();URL.revokeObjectURL(u);
+ };
+ im.onerror=()=>say('That file could not be opened. Try a JPG or PNG photo.');
+ im.src=u;e.target.value='';
+};
+$('auto').onclick=()=>{
+ if(!S)return say('Open a photo first.');push();const{w,h}=S,s=[];
+ for(let x=0;x<w;x++)s.push(x,(h-1)*w+x);
+ for(let y=0;y<h;y++)s.push(y*w,y*w+w-1);
+ flood(s);say('Too much removed? Undo and lower the strength. Use Erase and Restore to tidy edges.');
+};
+const pt=e=>{const r=cv.getBoundingClientRect();return[Math.floor((e.clientX-r.left)*S.w/r.width),Math.floor((e.clientY-r.top)*S.h/r.height),S.w/r.width]};
+function brush([x,y,k]){
+ const{w,h,mask}=S,R=Math.round($('size').value*k/2),v=mode=='erase'?0:255,[lx,ly]=last||[x,y];
+ const n=Math.max(1,Math.ceil(Math.hypot(x-lx,y-ly)/(R/2+1)));
+ for(let j=1;j<=n;j++){
+  const px=Math.round(lx+(x-lx)*j/n),py=Math.round(ly+(y-ly)*j/n);
+  for(let dy=-R;dy<=R;dy++)for(let dx=-R;dx<=R;dx++){const a=px+dx,b=py+dy;if(dx*dx+dy*dy<=R*R&&a>=0&&b>=0&&a<w&&b<h)mask[b*w+a]=v}
+ }
+ last=[x,y];draw();
+}
+cv.onpointerdown=e=>{
+ if($('cut').hidden)return;push();const p=pt(e);
+ if(mode=='tap')return flood([Math.min(S.h-1,Math.max(0,p[1]))*S.w+Math.min(S.w-1,Math.max(0,p[0]))]);
+ S.mask=S.mask.slice();drawing=true;last=null;cv.setPointerCapture(e.pointerId);brush(p);
+};
+cv.onpointermove=e=>{if(drawing)brush(pt(e))};
+cv.onpointerup=cv.onpointercancel=()=>drawing=false;
+function remap(w,h,from){
+ if(!S)return;push();const rgb=new Uint8ClampedArray(w*h*4),mask=new Uint8Array(w*h);
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=y*w+x,j=from(x,y);mask[i]=S.mask[j];for(let k=0;k<4;k++)rgb[i*4+k]=S.rgb[j*4+k]}
+ S={w,h,rgb,mask};render();
+}
+$('rot').onclick=()=>{if(S){const{w,h}=S;remap(h,w,(x,y)=>(h-1-x)*w+y)}};
+$('flip').onclick=()=>{if(S){const{w}=S;remap(w,S.h,(x,y)=>y*w+w-1-x)}};
+document.querySelectorAll('[data-r]').forEach(b=>b.onclick=()=>{
+ if(!S)return;const{w,h}=S,r=+b.dataset.r,nw=Math.min(w,Math.round(h*r)),nh=Math.min(h,Math.round(w/r)),ox=(w-nw)>>1,oy=(h-nh)>>1;
+ remap(nw,nh,(x,y)=>(y+oy)*w+x+ox);
+});
+$('undo').onclick=()=>{if(hist.length){S=hist.pop();render()}};
+$('reset').onclick=()=>{if(!first)return;push();S={...first};bg='';$('br').value=0;$('co').value=$('sa').value=100;render()};
+['br','co','sa'].forEach(i=>$(i).oninput=draw);
+document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>{bg=b.dataset.c;draw()});
+$('custom').oninput=e=>{bg=e.target.value;draw()};
+function group(id,key,fn){$(id).onclick=e=>{const v=e.target.dataset[key];if(!v)return;for(const b of $(id).children)b.setAttribute('aria-pressed',b===e.target);fn(v)}}
+group('tabs','t',v=>['cut','adj','shape'].forEach(i=>$(i).hidden=i!==v));
+group('tools','m',v=>mode=v);
+let dl=null;
+const ready=window.claude?.use?window.claude.use('downloads').then(d=>dl=d):Promise.resolve();
+$('save').onclick=()=>{
+ if(!S)return say('Open a photo first.');render();
+ cv.toBlob(async blob=>{
+  try{
+   await ready;
+   if(dl)await dl.save({filename:'cutout.png',data:blob});
+   else if(!window.claude){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='cutout.png';a.click()}
+   else return say('Saving isn’t available in this view.');
+   say('Saved cutout.png');
+  }catch{say('The photo was not saved. Tap Save PNG to try again.')}
+ },'image/png');
+};
+</script>
+<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js')</script>
+</body>
+</html>
